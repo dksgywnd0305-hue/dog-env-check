@@ -1,0 +1,390 @@
+import {
+  dogRange, judgeIndoor, judgeWalk, judgeLight, summarize, timeOfDay, luxToLevel,
+  LIGHT_LEVELS, pm25Grade, pm10Grade, pmGradeName, worst,
+} from './rules.js';
+import { getPosition, fetchWeather } from './weather.js';
+import { startCamera, stopCamera, measure } from './light.js';
+
+/* ---------- 저장소 (각자 폰에만 저장) ---------- */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('mm.' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('mm.' + k, JSON.stringify(v)); } catch { /* 저장 불가 환경 */ } },
+};
+
+const state = {
+  dogs: store.get('dogs', []),
+  activeId: store.get('activeId', null),
+  place: store.get('place', 'home'),
+  t: store.get('t', 23),
+  h: store.get('h', 50),
+  weather: reviveWeather(store.get('weather', null)),
+  light: { level: null, color: null, flicker: 'unknown', lux: null, auto: null },
+  log: store.get('log', []),
+  editingId: null,
+};
+
+function reviveWeather(w) {
+  if (!w) return null;
+  // 3시간 넘은 날씨는 버림
+  if (Date.now() - (w.fetchedAt || 0) > 3 * 3600 * 1000) return null;
+  return { ...w, sunrise: w.sunrise ? new Date(w.sunrise) : null, sunset: w.sunset ? new Date(w.sunset) : null };
+}
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const activeDog = () => state.dogs.find((d) => d.id === state.activeId) || state.dogs[0] || null;
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('on');
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('on'), 2200);
+}
+
+const LV_ICON = { good: '😊', caution: '🤔', danger: '🚨' };
+const itemHtml = (i) => `<div class="item lv-${i.level}"><i class="dot"></i><div><b>${esc(i.title || i.text)}</b>${i.advice ? `<span>${esc(i.advice)}</span>` : ''}</div></div>`;
+
+/* ---------- 탭 ---------- */
+function go(tab) {
+  $$('.tab').forEach((s) => (s.hidden = s.dataset.tab !== tab));
+  $$('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.go === tab));
+  if (tab !== 'light') stopCamera($('#camVideo')), camOff();
+  if (tab === 'log') renderLog();
+  if (tab === 'light') renderLight();
+  window.scrollTo({ top: 0 });
+}
+$$('.tabs button').forEach((b) => b.addEventListener('click', () => go(b.dataset.go)));
+$('#dogChip').addEventListener('click', () => {
+  if (state.dogs.length > 1) {
+    const i = state.dogs.findIndex((d) => d.id === activeDog()?.id);
+    state.activeId = state.dogs[(i + 1) % state.dogs.length].id;
+    store.set('activeId', state.activeId);
+    renderAll();
+    toast(`${activeDog().name} 기준으로 볼게요`);
+  } else go('dog');
+});
+
+/* ---------- 지금 체크 ---------- */
+$$('#places button').forEach((b) => b.addEventListener('click', () => {
+  state.place = b.dataset.place; store.set('place', state.place); renderNow();
+}));
+
+$$('[data-step]').forEach((b) => b.addEventListener('click', () => {
+  const k = b.dataset.step; const d = Number(b.dataset.d);
+  const [min, max] = k === 't' ? [-10, 45] : [5, 100];
+  state[k] = Math.min(max, Math.max(min, Math.round((state[k] + d) * 10) / 10));
+  store.set(k, state[k]); renderNow();
+}));
+
+$('#weatherBtn').addEventListener('click', loadWeather);
+
+async function loadWeather() {
+  const btn = $('#weatherBtn');
+  btn.disabled = true; btn.textContent = '불러오는 중…';
+  try {
+    const pos = await getPosition();
+    const w = await fetchWeather(pos);
+    state.weather = { ...w, fetchedAt: Date.now() };
+    store.set('weather', state.weather);
+  } catch (e) {
+    $('#weatherBody').innerHTML = `<p class="weather-empty">${esc(e.message)}</p>`;
+    btn.disabled = false; btn.textContent = '📍 다시 시도'; return;
+  }
+  btn.disabled = false; btn.textContent = '↻ 새로고침';
+  renderNow(); renderLight();
+}
+
+function nowResults() {
+  const dog = activeDog();
+  const indoorPlace = state.place === 'home' || state.place === 'out' || state.place === 'car';
+  const indoor = indoorPlace ? judgeIndoor(state.t, state.h, dog) : [];
+  const walk = state.weather ? judgeWalk(state.weather, dog) : null;
+  return { dog, indoorPlace, indoor, walk };
+}
+
+function renderNow() {
+  $$('#places button').forEach((b) => b.classList.toggle('on', b.dataset.place === state.place));
+  const { dog, indoorPlace, indoor, walk } = nowResults();
+
+  $('#tVal').textContent = state.t;
+  $('#hVal').textContent = state.h;
+  $('#indoorCard').hidden = !indoorPlace;
+  $('#carCard').hidden = state.place !== 'car';
+  $('#indoorResult').innerHTML = indoor.map(itemHtml).join('');
+
+  // 날씨 카드
+  const w = state.weather;
+  if (w) {
+    $('#weatherBtn').textContent = '↻ 새로고침';
+    const g25 = w.pm25 != null ? pm25Grade(w.pm25) : null;
+    const g10 = w.pm10 != null ? pm10Grade(w.pm10) : null;
+    const hm = (d) => (d ? d.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' }) : '-');
+    $('#weatherBody').innerHTML = `
+      <div class="wx-main"><span class="ic">${w.icon}</span>
+        <div><div class="t">${Math.round(w.airT)}℃</div><div class="d">${esc(w.desc)} · 체감 ${Math.round(w.apparentT)}℃ · 습도 ${w.humidity}%</div></div></div>
+      <div class="wx-grid">
+        <div><small>초미세먼지</small><b class="pm-${g25 ?? 1}">${g25 != null ? pmGradeName(g25) : '-'}</b></div>
+        <div><small>미세먼지</small><b class="pm-${g10 ?? 1}">${g10 != null ? pmGradeName(g10) : '-'}</b></div>
+        <div><small>자외선</small><b>${w.uv != null ? Math.round(w.uv) : '-'}</b></div>
+        <div><small>일출</small><b>${hm(w.sunrise)}</b></div>
+        <div><small>일몰</small><b>${hm(w.sunset)}</b></div>
+        <div><small>바람</small><b>${w.wind != null ? Math.round(w.wind / 3.6) + 'm/s' : '-'}</b></div>
+      </div>
+      <div class="wx-time">${new Date(w.fetchedAt).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })}에 불러옴 · Open-Meteo</div>`;
+  }
+
+  // 산책 카드
+  $('#walkCard').hidden = !walk || state.place === 'car';
+  if (walk) {
+    $('#walkBody').innerHTML = `<div class="walk-verdict lv-${walk.level}">${walk.label}</div>
+      <div class="results">${walk.reasons.map((r) => itemHtml({ level: r.level, title: r.text })).join('')}</div>`;
+  }
+
+  // 종합
+  const levels = [...indoor.map((i) => i.level)];
+  if (state.place === 'walk' && walk) levels.push(walk.level);
+  if (state.place === 'car') levels.push('danger');
+  const sum = $('#summary');
+  if (!levels.length) {
+    sum.className = 'summary';
+    sum.innerHTML = state.place === 'walk' ? '' : '';
+    if (state.place === 'walk' && !walk) {
+      sum.className = 'summary lv-caution';
+      sum.innerHTML = `<div class="big">📍</div><div><b>날씨를 불러와 주세요</b><span>산책 판단에는 현재 위치의 날씨가 필요해요.</span></div>`;
+    }
+    return;
+  }
+  const s = summarize(levels);
+  const name = dog?.name || '강아지';
+  const msg = state.place === 'car'
+    ? '잠깐이라도 차 안에 혼자 두면 위험해요.'
+    : s.level === 'good' ? `${name}에게 지금 환경은 괜찮아요.` : '아래 항목을 확인해 주세요.';
+  sum.className = `summary lv-${s.level}`;
+  sum.innerHTML = `<div class="big">${LV_ICON[s.level]}</div><div><b>${s.label}</b><span>${esc(msg)}</span></div>`;
+}
+
+$('#saveNow').addEventListener('click', () => {
+  const { dog, indoor, walk } = nowResults();
+  const lines = [...indoor.map((i) => i.title)];
+  if (walk && state.place !== 'car') lines.push(`산책: ${walk.label}`);
+  if (state.weather) lines.push(`바깥 ${Math.round(state.weather.airT)}℃ · 습도 ${state.weather.humidity}%`);
+  if (!lines.length) return toast('저장할 내용이 없어요. 날씨를 먼저 불러와 주세요.');
+  const levels = indoor.map((i) => i.level);
+  if (state.place === 'walk' && walk) levels.push(walk.level);
+  if (state.place === 'car') levels.push('danger');
+  addLog({ kind: 'env', place: state.place, level: worst(levels), lines, dog });
+});
+
+/* ---------- 조명 ---------- */
+const PLACE_NAME = { home: '🏠 집', walk: '🚶 산책', out: '☕ 외출지 실내', car: '🚗 차 안' };
+const TOD_NAME = { day: '☀️ 낮', evening: '🌇 저녁', night: '🌙 밤' };
+const LEVEL_ICON = { dark: '🌑', dim: '🌘', bright: '🌕', vbright: '☀️' };
+
+$('#levelChoices').innerHTML = LIGHT_LEVELS.map((l) => `<button type="button" data-v="${l.id}"><span class="lvl">${LEVEL_ICON[l.id]}</span><b>${l.name}</b><span>${l.hint}</span></button>`).join('');
+$$('#levelChoices button').forEach((b) => b.addEventListener('click', () => { state.light.level = b.dataset.v; renderLight(); }));
+$$('#colorChoices button').forEach((b) => b.addEventListener('click', () => { state.light.color = b.dataset.v; renderLight(); }));
+$$('#flickerSeg button').forEach((b) => b.addEventListener('click', () => { state.light.flicker = b.dataset.v; renderLight(); }));
+
+const tod = () => timeOfDay(new Date(), state.weather?.sunrise, state.weather?.sunset);
+
+function camOff() {
+  $('#camEmpty').hidden = false;
+  $('#camBtn').disabled = false;
+  $('#camBtn').textContent = '카메라로 재기';
+}
+
+$('#camBtn').addEventListener('click', async () => {
+  const video = $('#camVideo'); const btn = $('#camBtn'); const bar = $('#camProgress');
+  btn.disabled = true; btn.textContent = '카메라 켜는 중…'; $('#camNote').textContent = '';
+  try {
+    await startCamera(video);
+    $('#camEmpty').hidden = true;
+    btn.textContent = '가만히 비춰 주세요…';
+    await new Promise((r) => setTimeout(r, 900)); // 자동 노출이 안정될 시간
+    bar.classList.add('on');
+    const res = await measure(video, { onProgress: (p) => (bar.firstElementChild.style.width = `${p * 100}%`) });
+    bar.classList.remove('on'); bar.firstElementChild.style.width = '0';
+    state.light.auto = res;
+    if (res.lux != null) { state.light.lux = res.lux; state.light.level = luxToLevel(res.lux); }
+    if (res.flicker === 'yes' && state.light.flicker === 'unknown') state.light.flicker = 'yes';
+    const notes = [];
+    notes.push(res.lux != null ? `밝기를 약 ${res.lux.toLocaleString()} lux로 추정했어요.` : '이 폰은 카메라 노출값을 주지 않아 밝기는 직접 골라 주세요.');
+    notes.push({ yes: '줄무늬가 감지됐어요. 화면을 보고 한 번 더 확인해 주세요.', maybe: '줄무늬일 수도 있는 무늬가 보여요. 화면을 보고 직접 골라 주세요.', no: '자동 분석으로는 줄무늬가 안 보여요. 그래도 화면을 보고 확인해 주세요.' }[res.flicker]);
+    $('#camNote').textContent = notes.join(' ');
+    btn.disabled = false; btn.textContent = '다시 재기';
+    renderLight();
+    // 미리보기는 15초 더 켜 두어 줄무늬를 눈으로 확인할 수 있게 한 뒤 끈다
+    clearTimeout(camOff.timer);
+    camOff.timer = setTimeout(() => { stopCamera(video); camOff(); }, 15000);
+  } catch (e) {
+    bar.classList.remove('on');
+    stopCamera(video); camOff();
+    $('#camNote').textContent = e.message;
+  }
+});
+
+function renderLight() {
+  const t = tod();
+  $('#todBadge').textContent = TOD_NAME[t] + (state.weather ? '' : ' (시계 기준)');
+  const L = state.light;
+  $$('#levelChoices button').forEach((b) => b.classList.toggle('on', b.dataset.v === L.level));
+  $$('#colorChoices button').forEach((b) => b.classList.toggle('on', b.dataset.v === L.color));
+  $$('#flickerSeg button').forEach((b) => b.classList.toggle('on', b.dataset.v === L.flicker));
+  $('#luxLine').textContent = L.lux != null
+    ? `카메라 추정 약 ${L.lux.toLocaleString()} lux예요. 실제와 다르면 직접 바꿔 주세요.`
+    : '지금 공간의 밝기와 가장 가까운 것을 골라 주세요.';
+
+  if (!L.level) { $('#lightResult').innerHTML = ''; return; }
+  const r = judgeLight({ level: L.level, color: L.color || 'unknown', flicker: L.flicker, tod: t }, activeDog() || {});
+  $('#lightResult').innerHTML = `<article class="card"><h2>조명 판정</h2><div class="results">${r.items.map(itemHtml).join('')}</div></article>`;
+}
+
+$('#saveLight').addEventListener('click', () => {
+  const L = state.light;
+  if (!L.level) return toast('밝기를 먼저 골라 주세요.');
+  const r = judgeLight({ level: L.level, color: L.color || 'unknown', flicker: L.flicker, tod: tod() }, activeDog() || {});
+  const lv = LIGHT_LEVELS.find((x) => x.id === L.level).name;
+  addLog({ kind: 'light', place: state.place, level: r.level, lines: [`조명 ${lv}${L.lux != null ? ` (약 ${L.lux} lux)` : ''}`, ...r.items.map((i) => i.title)], dog: activeDog() });
+});
+
+/* ---------- 기록 ---------- */
+function addLog({ kind, place, level, lines, dog }) {
+  state.log.unshift({ id: crypto.randomUUID?.() || String(Date.now()), at: Date.now(), kind, place, level, lines, dogName: dog?.name || '' });
+  state.log = state.log.slice(0, 300);
+  store.set('log', state.log);
+  toast('기록에 저장했어요');
+}
+
+function renderLog() {
+  const list = $('#logList');
+  if (!state.log.length) { list.innerHTML = '<div class="empty">아직 기록이 없어요.<br>체크 결과를 저장하면 여기에 쌓여요.</div>'; return; }
+  const LBL = { good: '좋음', caution: '주의', danger: '위험' };
+  list.innerHTML = state.log.map((e) => `
+    <article class="card log-item">
+      <div class="log-top">
+        <div><b>${e.kind === 'light' ? '💡 조명' : PLACE_NAME[e.place] || ''}</b> ${e.dogName ? `· ${esc(e.dogName)}` : ''}</div>
+        <span class="pill lv-${e.level}">${LBL[e.level]}</span>
+      </div>
+      <div class="when">${new Date(e.at).toLocaleString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' })}</div>
+      <ul class="log-lines">${e.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+      <div><button class="log-del" type="button" data-del="${e.id}">삭제</button></div>
+    </article>`).join('');
+  $$('[data-del]', list).forEach((b) => b.addEventListener('click', () => {
+    state.log = state.log.filter((e) => e.id !== b.dataset.del); store.set('log', state.log); renderLog();
+  }));
+}
+$('#clearLog').addEventListener('click', () => {
+  if (!state.log.length) return;
+  if (confirm('기록을 모두 지울까요? 되돌릴 수 없어요.')) { state.log = []; store.set('log', []); renderLog(); }
+});
+
+/* ---------- 우리 강아지 ---------- */
+const SIZE = { small: '소형', medium: '중형', large: '대형' };
+const COAT = { short: '단모', long: '장모', double: '이중모' };
+const AGE = { puppy: '퍼피', adult: '성견', senior: '노견' };
+
+const form = $('#dogForm');
+$$('.seg[data-name] button', form).forEach((b) => b.addEventListener('click', () => {
+  $$('button', b.parentElement).forEach((x) => x.classList.toggle('on', x === b)); renderPreview();
+}));
+form.brachy.addEventListener('change', renderPreview);
+form.name.addEventListener('input', renderPreview);
+
+function formDog() {
+  const pick = (n) => $(`.seg[data-name="${n}"] button.on`, form)?.dataset.v;
+  return { name: form.name.value.trim(), size: pick('size'), coat: pick('coat'), age: pick('age'), brachy: form.brachy.checked };
+}
+function fillForm(d) {
+  form.name.value = d?.name || '';
+  form.brachy.checked = !!d?.brachy;
+  for (const [n, def] of [['size', 'medium'], ['coat', 'long'], ['age', 'adult']]) {
+    $$(`.seg[data-name="${n}"] button`, form).forEach((b) => b.classList.toggle('on', b.dataset.v === (d?.[n] || def)));
+  }
+  renderPreview();
+}
+function renderPreview() {
+  const d = formDog(); const r = dogRange(d);
+  $('#rangePreview').innerHTML = `<b>${esc(d.name || '우리 강아지')}</b> 적정 실내 <b>${r.tMin}~${r.tMax}℃</b> · 습도 <b>40~60%</b>${r.notes.length ? `<ul>${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}`;
+}
+
+form.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const d = formDog();
+  if (!d.name) return toast('이름을 적어 주세요');
+  if (state.editingId) {
+    state.dogs = state.dogs.map((x) => (x.id === state.editingId ? { ...x, ...d } : x));
+  } else {
+    const id = crypto.randomUUID?.() || String(Date.now());
+    state.dogs.push({ id, ...d });
+    state.activeId = id;
+  }
+  const first = state.dogs.length === 1 && !state.editingId;
+  state.editingId = null;
+  store.set('dogs', state.dogs); store.set('activeId', state.activeId);
+  fillForm(null);
+  renderAll();
+  toast(`${d.name} 저장했어요`);
+  if (first) go('now');
+});
+$('#dogCancel').addEventListener('click', () => { state.editingId = null; fillForm(null); renderDogs(); });
+
+function renderDogs() {
+  const a = activeDog();
+  $('#dogIntro').hidden = state.dogs.length > 0;
+  $('#dogFormTitle').textContent = state.editingId ? '정보 고치기' : state.dogs.length ? '강아지 추가' : '우리 강아지 등록';
+  $('#dogCancel').hidden = !state.editingId;
+  $('#dogList').innerHTML = state.dogs.map((d) => {
+    const r = dogRange(d);
+    return `<article class="card dog-card ${a?.id === d.id ? 'active' : ''}">
+      <div class="av">🐕</div>
+      <div class="info"><b>${esc(d.name)}${a?.id === d.id ? ' · 지금 보는 중' : ''}</b>
+        <span>${SIZE[d.size]} · ${COAT[d.coat]} · ${AGE[d.age]}${d.brachy ? ' · 단두종' : ''} | 적정 ${r.tMin}~${r.tMax}℃</span></div>
+      <div class="acts">
+        ${a?.id === d.id ? '' : `<button class="btn small" type="button" data-pick="${d.id}">선택</button>`}
+        <button class="btn small ghost" type="button" data-edit="${d.id}">고치기</button>
+      </div></article>`;
+  }).join('');
+  $$('[data-pick]').forEach((b) => b.addEventListener('click', () => { state.activeId = b.dataset.pick; store.set('activeId', state.activeId); renderAll(); }));
+  $$('[data-edit]').forEach((b) => b.addEventListener('click', () => {
+    state.editingId = b.dataset.edit; fillForm(state.dogs.find((d) => d.id === b.dataset.edit)); renderDogs();
+    form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
+  // 고치는 중이면 삭제 버튼 노출
+  let del = $('#dogDelete');
+  if (state.editingId && !del) {
+    del = document.createElement('button');
+    del.type = 'button'; del.id = 'dogDelete'; del.className = 'btn ghost'; del.textContent = '삭제';
+    del.addEventListener('click', () => {
+      const d = state.dogs.find((x) => x.id === state.editingId);
+      if (!d || !confirm(`${d.name} 정보를 지울까요?`)) return;
+      state.dogs = state.dogs.filter((x) => x.id !== d.id);
+      if (state.activeId === d.id) state.activeId = state.dogs[0]?.id || null;
+      state.editingId = null; store.set('dogs', state.dogs); store.set('activeId', state.activeId);
+      fillForm(null); renderAll();
+    });
+    $('.row', form).prepend(del);
+  } else if (!state.editingId && del) del.remove();
+}
+
+$('#shareBtn').addEventListener('click', async () => {
+  const url = location.origin + location.pathname;
+  const data = { title: '멍멍 환경체크', text: '지금 있는 곳이 우리 강아지에게 괜찮은지 바로 확인해 봐요 🐶', url };
+  try {
+    if (navigator.share) await navigator.share(data);
+    else { await navigator.clipboard.writeText(url); toast('링크를 복사했어요'); }
+  } catch (e) { if (e.name !== 'AbortError') toast('공유하지 못했어요'); }
+});
+
+/* ---------- 공통 ---------- */
+function renderHeader() {
+  const d = activeDog();
+  $('#dogChip').textContent = d ? `🐕 ${d.name}${state.dogs.length > 1 ? ' ⇄' : ''}` : '🐶 강아지 등록';
+}
+function renderAll() { renderHeader(); renderNow(); renderLight(); renderDogs(); }
+
+fillForm(null);
+renderAll();
+go(state.dogs.length ? 'now' : 'dog');
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

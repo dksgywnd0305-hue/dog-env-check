@@ -1,0 +1,16 @@
+{
+  "name": "멍멍 환경체크",
+  "short_name": "멍멍체크",
+  "description": "지금 있는 곳의 온도·습도·조명·바깥 공기가 우리 강아지에게 괜찮은지 확인해요.",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6efe6",
+  "theme_color": "#d9792b",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
