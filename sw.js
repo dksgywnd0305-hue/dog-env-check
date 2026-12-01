@@ -1,6 +1,6 @@
 // 앱 껍데기만 캐시. 날씨 API는 항상 네트워크로.
-const CACHE = 'mm-v1';
-const SHELL = ['./', 'index.html', 'style.css', 'js/app.js', 'js/rules.js', 'js/weather.js', 'js/light.js',
+const CACHE = 'mm-v2';
+const SHELL = ['./', 'index.html', 'style.css', 'js/app.js', 'js/rules.js', 'js/weather.js', 'js/light.js', 'js/outing.js', 'js/places.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {

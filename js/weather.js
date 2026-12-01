@@ -53,12 +53,48 @@ export async function fetchWeather({ lat, lon }) {
     uv: c.uv_index,
     shortwave: c.shortwave_radiation,
     wind: c.wind_speed_10m,
+    code: c.weather_code,
     desc, icon,
     pm10: air.pm10 ?? null,
     pm25: air.pm2_5 ?? null,
     sunrise: local(f.value.daily?.sunrise?.[0]),
     sunset: local(f.value.daily?.sunset?.[0]),
   };
+}
+
+// 내장 목록에 없는 지명은 Open-Meteo 지명 검색 (국내만)
+export async function searchPlaceOnline(q) {
+  const url = `https://geocoding-api.open-meteo.com/v1/search?${new URLSearchParams({ name: q, count: 6, language: 'ko', format: 'json', countryCode: 'KR' })}`;
+  const d = await fetch(url).then(okJson);
+  return (d.results || []).map((r) => ({ name: r.name, region: r.admin1 || '', lat: r.latitude, lon: r.longitude }));
+}
+
+export const FORECAST_DAYS = 16;
+
+// 여행 기간 일별 예보. start: 'YYYY-MM-DD', nights: 숙박 수 (일정 = nights + 1일)
+export async function fetchTripForecast({ lat, lon }, start, nights) {
+  const s = new Date(start + 'T00:00');
+  const e = new Date(s); e.setDate(e.getDate() + nights);
+  const last = new Date(); last.setHours(0, 0, 0, 0); last.setDate(last.getDate() + FORECAST_DAYS - 1);
+  if (s > last) return { days: [], tooFar: true };
+  const end = e > last ? last : e;
+  const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const url = `${FORECAST}?${new URLSearchParams({
+    latitude: lat.toFixed(3), longitude: lon.toFixed(3), timezone: 'auto',
+    daily: 'weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_probability_max,uv_index_max',
+    start_date: ymd(s), end_date: ymd(end),
+  })}`;
+  const d = (await fetch(url).then(okJson)).daily;
+  const days = d.time.map((t, i) => {
+    const [desc, icon] = WMO[d.weather_code[i]] || ['-', '🌡️'];
+    return {
+      date: t, code: d.weather_code[i], desc, icon,
+      tMin: d.temperature_2m_min[i], tMax: d.temperature_2m_max[i],
+      appMin: d.apparent_temperature_min[i], appMax: d.apparent_temperature_max[i],
+      rainProb: d.precipitation_probability_max[i] ?? 0, uv: d.uv_index_max[i] ?? 0,
+    };
+  });
+  return { days, partial: e > last };
 }
 
 async function okJson(r) {

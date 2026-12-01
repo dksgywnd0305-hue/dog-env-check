@@ -2,8 +2,10 @@ import {
   dogRange, judgeIndoor, judgeWalk, judgeLight, summarize, timeOfDay, luxToLevel,
   LIGHT_LEVELS, pm25Grade, pm10Grade, pmGradeName, worst,
 } from './rules.js';
-import { getPosition, fetchWeather } from './weather.js';
+import { getPosition, fetchWeather, searchPlaceOnline, fetchTripForecast } from './weather.js';
 import { startCamera, stopCamera, measure } from './light.js';
+import { recommendClothes, packingList, STAY_CHECKS, CLOTHES } from './outing.js';
+import { findPlaces } from './places.js';
 
 /* ---------- 저장소 (각자 폰에만 저장) ---------- */
 const store = {
@@ -21,6 +23,7 @@ const state = {
   light: { level: null, color: null, flicker: 'unknown', lux: null, auto: null },
   log: store.get('log', []),
   editingId: null,
+  trip: store.get('trip', { place: null, start: null, nights: 1, checked: {}, stay: {}, result: null }),
 };
 
 function reviveWeather(w) {
@@ -50,6 +53,7 @@ function go(tab) {
   if (tab !== 'light') stopCamera($('#camVideo')), camOff();
   if (tab === 'log') renderLog();
   if (tab === 'light') renderLight();
+  if (tab === 'trip') renderTrip();
   window.scrollTo({ top: 0 });
 }
 $$('.tabs button').forEach((b) => b.addEventListener('click', () => go(b.dataset.go)));
@@ -110,6 +114,7 @@ function renderNow() {
   $('#indoorCard').hidden = !indoorPlace;
   $('#carCard').hidden = state.place !== 'car';
   $('#indoorResult').innerHTML = indoor.map(itemHtml).join('');
+  renderClothes(dog);
 
   // 날씨 카드
   const w = state.weather;
@@ -160,6 +165,21 @@ function renderNow() {
     : s.level === 'good' ? `${name}에게 지금 환경은 괜찮아요.` : '아래 항목을 확인해 주세요.';
   sum.className = `summary lv-${s.level}`;
   sum.innerHTML = `<div class="big">${LV_ICON[s.level]}</div><div><b>${s.label}</b><span>${esc(msg)}</span></div>`;
+}
+
+function clothesRow(label, r) {
+  const extras = r.extras.map((x) => `<i class="extra">+ ${esc(x)}</i>`).join('');
+  return `<div class="cl-row"><div class="ic">${r.icon}</div><div><small>${label}</small><b>${esc(r.title)}</b><span>${esc(r.advice)}</span>${extras ? `<div>${extras}</div>` : ''}</div></div>`;
+}
+
+function renderClothes(dog) {
+  const rows = [];
+  const w = state.weather;
+  if (state.place === 'car') { $('#clothesCard').hidden = true; return; }
+  $('#clothesCard').hidden = false;
+  if (w) rows.push(clothesRow('🚶 산책·바깥', recommendClothes({ temp: w.apparentT, context: 'outdoor', code: w.code, windMs: w.wind != null ? w.wind / 3.6 : null }, dog)));
+  if (state.place === 'home' || state.place === 'out') rows.push(clothesRow(state.place === 'home' ? '🏠 집 안' : '☕ 실내에 들어가면', recommendClothes({ temp: state.t, context: 'indoor' }, dog)));
+  $('#clothesBody').innerHTML = rows.join('');
 }
 
 $('#saveNow').addEventListener('click', () => {
@@ -244,6 +264,117 @@ $('#saveLight').addEventListener('click', () => {
   const r = judgeLight({ level: L.level, color: L.color || 'unknown', flicker: L.flicker, tod: tod() }, activeDog() || {});
   const lv = LIGHT_LEVELS.find((x) => x.id === L.level).name;
   addLog({ kind: 'light', place: state.place, level: r.level, lines: [`조명 ${lv}${L.lux != null ? ` (약 ${L.lux} lux)` : ''}`, ...r.items.map((i) => i.title)], dog: activeDog() });
+});
+
+/* ---------- 여행 ---------- */
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const md = (s, opt = { month: 'numeric', day: 'numeric', weekday: 'short' }) => new Date(s + 'T00:00').toLocaleDateString('ko-KR', opt);
+const saveTrip = () => store.set('trip', state.trip);
+
+$('#tripStart').min = ymd(new Date());
+
+function placeButtons(list, emptyMsg) {
+  const box = $('#placeResults');
+  if (!list.length) { box.innerHTML = `<span class="none">${esc(emptyMsg)}</span>`; return; }
+  box.innerHTML = list.map((p, i) => `<button type="button" data-i="${i}" class="${state.trip.place?.name === p.name && state.trip.place?.region === p.region ? 'on' : ''}">${esc(p.name)}${p.region ? `<small>${esc(p.region)}</small>` : ''}</button>`).join('');
+  $$('button', box).forEach((b) => b.addEventListener('click', () => {
+    state.trip.place = list[Number(b.dataset.i)];
+    saveTrip();
+    $$('button', box).forEach((x) => x.classList.toggle('on', x === b));
+  }));
+}
+
+async function searchTrip() {
+  const q = $('#tripQuery').value.trim();
+  if (!q) return;
+  const local = findPlaces(q);
+  if (local.length) return placeButtons(local);
+  $('#placeResults').innerHTML = '<span class="none">찾는 중…</span>';
+  try { placeButtons(await searchPlaceOnline(q), '목록에 없어요. 가까운 시·군 이름으로 찾거나, 이미 도착했다면 📍를 눌러 주세요.'); }
+  catch { placeButtons([], '검색에 실패했어요. 인터넷 연결을 확인해 주세요.'); }
+}
+$('#tripHereBtn').addEventListener('click', async () => {
+  try {
+    const p = await getPosition();
+    placeButtons([{ name: '지금 있는 곳', region: '', lat: p.lat, lon: p.lon }]);
+    $('#placeResults button').click();
+  } catch (e) { toast(e.message); }
+});
+$('#tripSearchBtn').addEventListener('click', searchTrip);
+$('#tripQuery').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); searchTrip(); } });
+$('#tripQuery').addEventListener('input', () => { const l = findPlaces($('#tripQuery').value); if (l.length) placeButtons(l); });
+$('#tripStart').addEventListener('change', (e) => { state.trip.start = e.target.value; saveTrip(); });
+$$('.nights button').forEach((b) => b.addEventListener('click', () => {
+  state.trip.nights = Math.min(14, Math.max(0, state.trip.nights + Number(b.dataset.n)));
+  $('#tripNights').textContent = state.trip.nights; saveTrip();
+}));
+
+$('#tripGo').addEventListener('click', async () => {
+  const t = state.trip;
+  if (!t.place) return toast('여행지를 먼저 골라 주세요');
+  if (!t.start) t.start = $('#tripStart').value || ymd(new Date());
+  const btn = $('#tripGo'); btn.disabled = true; btn.textContent = '예보 불러오는 중…';
+  try {
+    const f = await fetchTripForecast(t.place, t.start, t.nights);
+    const key = `${t.place.name}|${t.start}|${t.nights}`;
+    if (t.result?.key !== key) t.checked = {}; // 새 여행이면 체크 초기화
+    t.result = { key, ...f, place: t.place, start: t.start, nights: t.nights, fetchedAt: Date.now() };
+    saveTrip();
+    renderTrip();
+    $('#tripResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch { toast('예보를 불러오지 못했어요'); }
+  btn.disabled = false; btn.textContent = '예보 보고 준비물 만들기';
+});
+
+function renderTrip() {
+  const t = state.trip; const dog = activeDog();
+  $('#tripStart').value = t.start || ymd(new Date());
+  $('#tripNights').textContent = t.nights;
+  if (t.place && !$('#placeResults').children.length) placeButtons([t.place]);
+
+  const r = t.result;
+  if (!r) { $('#tripResult').innerHTML = ''; }
+  else {
+    const endDate = new Date(r.start + 'T00:00'); endDate.setDate(endDate.getDate() + r.nights);
+    const head = `📍 ${esc(r.place.name)} · ${md(r.start)}${r.nights ? ` ~ ${md(ymd(endDate))} · ${r.nights}박` : ' 당일'}`;
+    let daysHtml = '';
+    if (r.tooFar) daysHtml = '<p class="sub">출발 16일 전부터 예보가 나와요. 지금은 기본 준비물만 보여 드려요.</p>';
+    else {
+      daysHtml = `<div class="days">${r.days.map((d) => {
+        const am = recommendClothes({ temp: d.appMin, context: 'outdoor', code: d.code }, dog);
+        const pm = recommendClothes({ temp: d.appMax, context: 'outdoor', code: d.code }, dog);
+        return `<div class="day">
+          <div class="dt">${md(d.date, { month: 'numeric', day: 'numeric' })}<small>${md(d.date, { weekday: 'short' })}요일</small></div>
+          <div class="ic">${d.icon}</div>
+          <div class="tt">${Math.round(d.tMin)}~${Math.round(d.tMax)}℃<small>${esc(d.desc)} · 비 ${d.rainProb}%</small></div>
+          <div class="cl">아침 ${am.icon} ${CLOTHES[am.pick].name}<br>낮 ${pm.icon} ${CLOTHES[pm.pick].name}</div></div>`;
+      }).join('')}</div>`;
+      if (r.partial) daysHtml += '<p class="note">뒷부분 날짜는 아직 예보가 없어요. 출발이 가까워지면 다시 눌러 주세요.</p>';
+    }
+    const month = new Date(r.start + 'T00:00').getMonth() + 1;
+    const items = packingList({ days: r.days, month, nights: r.nights }, dog);
+    const done = items.filter((i) => t.checked[i.id]).length;
+    const groups = [...new Set(items.map((i) => i.group))];
+    const listHtml = groups.map((g) => `<h3>${g}</h3>${items.filter((i) => i.group === g).map((i) => `
+      <label class="chk ${t.checked[i.id] ? 'done' : ''}"><input type="checkbox" data-pack="${i.id}" ${t.checked[i.id] ? 'checked' : ''}>
+        <div><b>${esc(i.text)}</b>${i.why ? `<span>${esc(i.why)}</span>` : ''}</div></label>`).join('')}`).join('');
+    $('#tripResult').innerHTML = `
+      <article class="card"><h2>${head}</h2>${daysHtml}</article>
+      <article class="card"><div class="card-head"><h2>${esc(dog?.name || '강아지')} 준비물</h2><span class="progress">${done}/${items.length} 챙김</span></div>
+        <div class="checklist">${listHtml}</div></article>`;
+    $$('[data-pack]').forEach((c) => c.addEventListener('change', () => {
+      t.checked[c.dataset.pack] = c.checked; saveTrip(); renderTrip();
+    }));
+  }
+
+  $('#stayList').innerHTML = STAY_CHECKS.map((c) => `
+    <label class="chk ${t.stay[c.id] ? 'done' : ''}"><input type="checkbox" data-stay="${c.id}" ${t.stay[c.id] ? 'checked' : ''}>
+      <div><b>${esc(c.text)}</b>${c.why ? `<span>${esc(c.why)}</span>` : ''}${c.id === 'vet' ? '<span> · <a href="https://map.naver.com/p/search/24%EC%8B%9C%20%EB%8F%99%EB%AC%BC%EB%B3%91%EC%9B%90" target="_blank" rel="noopener">지도에서 찾기</a></span>' : ''}</div></label>`).join('');
+  $$('[data-stay]').forEach((c) => c.addEventListener('change', () => { t.stay[c.dataset.stay] = c.checked; saveTrip(); renderTrip(); }));
+}
+
+$('#stayTempBtn').addEventListener('click', () => {
+  state.place = 'out'; store.set('place', 'out'); renderNow(); go('now');
 });
 
 /* ---------- 기록 ---------- */
