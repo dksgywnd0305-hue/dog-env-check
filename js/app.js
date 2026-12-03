@@ -6,6 +6,8 @@ import { getPosition, fetchWeather, searchPlaceOnline, fetchTripForecast } from 
 import { startCamera, stopCamera, measure } from './light.js';
 import { recommendClothes, packingList, STAY_CHECKS, CLOTHES } from './outing.js';
 import { findPlaces } from './places.js';
+import { judgeNoise, noiseRef } from './noise.js';
+import { measureNoise, DEFAULT_OFFSET } from './sound.js';
 
 /* ---------- 저장소 (각자 폰에만 저장) ---------- */
 const store = {
@@ -266,6 +268,67 @@ $('#saveLight').addEventListener('click', () => {
   addLog({ kind: 'light', place: state.place, level: r.level, lines: [`조명 ${lv}${L.lux != null ? ` (약 ${L.lux} lux)` : ''}`, ...r.items.map((i) => i.title)], dog: activeDog() });
 });
 
+/* ---------- 소음 ---------- */
+state.noise = null;
+state.micOffset = store.get('micOffset', DEFAULT_OFFSET);
+
+function showDb(db) {
+  $('#dbNow').textContent = Math.round(db);
+  $('#dbBar').style.left = `calc(${Math.min(100, Math.max(0, ((db - 20) / 80) * 100))}% - 2px)`;
+  $('#dbRef').textContent = `${noiseRef(db)} 정도`;
+}
+
+function renderNoise() {
+  const n = state.noise;
+  if (!n) { $('#noiseResult').innerHTML = ''; return; }
+  const r = judgeNoise(n, activeDog());
+  $('#noiseResult').innerHTML = r.items.map(itemHtml).join('');
+}
+
+async function runNoise({ calibrate = false } = {}) {
+  const btn = calibrate ? $('#calibBtn') : $('#noiseBtn');
+  const label = btn.textContent;
+  $('#noiseBtn').disabled = true; $('#calibBtn').disabled = true;
+  btn.textContent = '측정 중… 5초';
+  try {
+    const m = await measureNoise({
+      seconds: 5, offset: state.micOffset,
+      onTick: (db, p) => { showDb(db); btn.textContent = `측정 중… ${Math.max(1, Math.ceil(5 - p * 5))}초`; },
+    });
+    if (calibrate) {
+      // 측정 평균이 35dB가 되도록 보정값 조정
+      state.micOffset = Math.round((state.micOffset + (35 - m.leq)) * 10) / 10;
+      store.set('micOffset', state.micOffset);
+      $('#calibNote').textContent = `보정했어요 (보정값 ${state.micOffset}). 이제부터 이 폰 기준으로 더 정확해요.`;
+      showDb(35);
+    } else {
+      state.noise = m;
+      showDb(m.leq);
+      $('#dbRef').textContent = `평균 ${Math.round(m.leq)}dB · 최대 ${Math.round(m.max)}dB · ${noiseRef(m.leq)} 정도`;
+      renderNoise();
+    }
+  } catch (e) {
+    toast(e.message);
+  }
+  btn.textContent = label;
+  $('#noiseBtn').disabled = false; $('#calibBtn').disabled = false;
+}
+
+$('#noiseBtn').addEventListener('click', () => runNoise());
+$('#calibBtn').addEventListener('click', () => runNoise({ calibrate: true }));
+$('#calibReset').addEventListener('click', () => {
+  state.micOffset = DEFAULT_OFFSET; store.set('micOffset', DEFAULT_OFFSET);
+  $('#calibNote').textContent = '보정을 초기화했어요.';
+});
+if (state.micOffset !== DEFAULT_OFFSET) $('#calibNote').textContent = `이 폰은 보정되어 있어요 (보정값 ${state.micOffset}).`;
+
+$('#saveNoise').addEventListener('click', () => {
+  const n = state.noise;
+  if (!n) return toast('소음을 먼저 재 주세요.');
+  const r = judgeNoise(n, activeDog());
+  addLog({ kind: 'noise', place: state.place, level: r.level, lines: [`평균 ${Math.round(n.leq)}dB · 최대 ${Math.round(n.max)}dB (${noiseRef(n.leq)} 정도)`, ...r.items.map((i) => i.title)], dog: activeDog() });
+});
+
 /* ---------- 여행 ---------- */
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const md = (s, opt = { month: 'numeric', day: 'numeric', weekday: 'short' }) => new Date(s + 'T00:00').toLocaleDateString('ko-KR', opt);
@@ -392,7 +455,7 @@ function renderLog() {
   list.innerHTML = state.log.map((e) => `
     <article class="card log-item">
       <div class="log-top">
-        <div><b>${e.kind === 'light' ? '💡 조명' : PLACE_NAME[e.place] || ''}</b> ${e.dogName ? `· ${esc(e.dogName)}` : ''}</div>
+        <div><b>${e.kind === 'light' ? '💡 조명' : e.kind === 'noise' ? '🔊 소음' : PLACE_NAME[e.place] || ''}</b> ${e.dogName ? `· ${esc(e.dogName)}` : ''}</div>
         <span class="pill lv-${e.level}">${LBL[e.level]}</span>
       </div>
       <div class="when">${new Date(e.at).toLocaleString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' })}</div>
@@ -510,7 +573,7 @@ function renderHeader() {
   const d = activeDog();
   $('#dogChip').textContent = d ? `🐕 ${d.name}${state.dogs.length > 1 ? ' ⇄' : ''}` : '🐶 강아지 등록';
 }
-function renderAll() { renderHeader(); renderNow(); renderLight(); renderDogs(); }
+function renderAll() { renderHeader(); renderNow(); renderLight(); renderNoise(); renderDogs(); }
 
 fillForm(null);
 renderAll();

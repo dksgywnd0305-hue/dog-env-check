@@ -159,7 +159,33 @@
       </article>
 
       <div id="lightResult"></div>
-      <button type="button" class="btn primary wide" id="saveLight">기록에 저장</button>
+      <button type="button" class="btn primary wide" id="saveLight">조명 기록 저장</button>
+
+      <article class="card" id="noiseCard">
+        <div class="card-head">
+          <h2>🔊 소음 체크</h2>
+          <span class="tod">실측</span>
+        </div>
+        <p class="sub">폰 마이크로 5초 동안 주변 소리를 재요. 강아지가 머무는 자리 가까이에서 재 주세요.</p>
+        <div class="meter">
+          <div class="meter-num"><b id="dbNow">--</b><span>dB</span></div>
+          <div class="meter-bar"><i id="dbBar"></i></div>
+          <div class="meter-ref" id="dbRef">버튼을 누르면 측정을 시작해요</div>
+        </div>
+        <button type="button" class="btn primary wide" id="noiseBtn">소음 재기</button>
+        <div id="noiseResult" class="results"></div>
+        <details class="install">
+          <summary>정확도 높이기 (보정)</summary>
+          <p>폰마다 마이크 감도가 달라서 값은 ±5dB 정도 차이가 날 수 있어요. 밤에 <b>아주 조용한 방</b>에서 아래 버튼을 누르면, 그 방을 35dB로 보고 맞춰요.</p>
+          <div class="row">
+            <button type="button" class="btn small" id="calibBtn">조용한 방 기준으로 맞추기</button>
+            <button type="button" class="btn small ghost" id="calibReset">초기화</button>
+          </div>
+          <p class="note" id="calibNote"></p>
+        </details>
+        <p class="note">강아지는 사람이 못 듣는 높은 소리(초음파)도 들어요. 폰 마이크로는 그 소리를 잴 수 없어요.</p>
+        <button type="button" class="btn wide" id="saveNoise">소음 기록 저장</button>
+      </article>
     </section>
 
     <!-- 기록 -->
@@ -235,7 +261,7 @@
   <nav class="tabs" aria-label="메뉴">
     <button type="button" data-go="now" class="on"><span>🌡️</span>지금 체크</button>
     <button type="button" data-go="trip"><span>🧳</span>여행</button>
-    <button type="button" data-go="light"><span>💡</span>조명</button>
+    <button type="button" data-go="light"><span>💡</span>빛·소리</button>
     <button type="button" data-go="log"><span>📒</span>기록</button>
     <button type="button" data-go="dog"><span>🐶</span>우리 강아지</button>
   </nav>
