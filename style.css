@@ -297,3 +297,17 @@ main { max-width: 560px; margin: 0 auto; padding: 4px 16px 0; }
 .meter-bar i { position: absolute; top: -4px; width: 4px; height: 18px; border-radius: 2px; background: var(--ink); left: 0; transition: left .1s linear; }
 .meter-ref { color: var(--ink-2); font-size: .85rem; }
 #noiseResult:not(:empty) { margin-top: 10px; }
+
+/* 앱(네이티브) 전용 */
+.sensor { background: var(--bg); border-radius: 14px; padding: 10px 12px; margin: 4px 0 10px; }
+.sensor-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ble-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.ble-list:empty { display: none; }
+.ble-dev { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; text-align: left; width: 100%;
+  border: 1px solid var(--line); background: var(--card); border-radius: 12px; padding: 8px 10px; }
+.ble-dev.on { border-color: var(--brand); background: var(--brand-soft); }
+.ble-dev small { display: block; color: var(--ink-2); font-size: .76rem; }
+.ble-dev .val { font-weight: 800; font-variant-numeric: tabular-nums; }
+.live-badge { display: inline-block; font-size: .72rem; font-weight: 800; color: var(--good); background: var(--good-soft); border-radius: 999px; padding: 1px 7px; margin-left: 6px; vertical-align: middle; }
+.stepper.live { outline: 2px solid var(--good); }
+.lux-live { margin: 6px 0 8px; }

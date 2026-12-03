@@ -55,7 +55,15 @@
             <button type="button" data-step="h" data-d="5" aria-label="습도 올리기">+</button>
           </div>
         </div>
-        <p class="sensor-soon">📡 온습도계 자동 연결은 다음 버전에서 열려요.</p>
+        <p class="sensor-soon web-only">📡 온습도계 자동 연결은 앱 버전에서 돼요.</p>
+        <div class="sensor native-only" id="sensorBox" hidden>
+          <div class="sensor-head">
+            <b>📡 블루투스 온습도계</b>
+            <button type="button" class="btn small" id="bleBtn">찾기</button>
+          </div>
+          <p class="note" id="bleNote">스위치봇 온습도계를 강아지 높이에, 몸에서 조금 떨어진 곳에 두세요.</p>
+          <div class="ble-list" id="bleList"></div>
+        </div>
         <div id="indoorResult" class="results"></div>
       </article>
 
@@ -134,6 +142,16 @@
 
       <article class="card">
         <h2>밝기</h2>
+        <div class="lux-live native-only" id="luxBox" hidden>
+          <div class="card-head">
+            <span class="tod">📱 조도 센서 실측</span>
+            <button type="button" class="btn small" id="luxBtn">재기 시작</button>
+          </div>
+          <div class="meter">
+            <div class="meter-num"><b id="luxNow">--</b><span>lux</span></div>
+            <div class="meter-ref" id="luxRef">화면을 천장 쪽으로 향하게, 강아지 눈높이에서 재 주세요. (센서는 폰 앞면 위쪽에 있어요)</div>
+          </div>
+        </div>
         <p class="sub" id="luxLine">지금 공간의 밝기와 가장 가까운 것을 골라 주세요.</p>
         <div class="choices" id="levelChoices"></div>
       </article>

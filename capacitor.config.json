@@ -1,0 +1,8 @@
+{
+  "appId": "com.dogenvcheck.app",
+  "appName": "멍멍체크",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#f6efe6"
+  }
+}

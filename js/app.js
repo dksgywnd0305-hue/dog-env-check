@@ -52,7 +52,9 @@ const itemHtml = (i) => `<div class="item lv-${i.level}"><i class="dot"></i><div
 function go(tab) {
   $$('.tab').forEach((s) => (s.hidden = s.dataset.tab !== tab));
   $$('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.go === tab));
-  if (tab !== 'light') stopCamera($('#camVideo')), camOff();
+  if (tab !== 'light') { stopCamera($('#camVideo')); camOff(); stopLux(); }
+  if (tab !== 'now') stopBle();
+  else if (state.ble?.selectedId) startBle();
   if (tab === 'log') renderLog();
   if (tab === 'light') renderLight();
   if (tab === 'trip') renderTrip();
@@ -113,6 +115,11 @@ function renderNow() {
 
   $('#tVal').textContent = state.t;
   $('#hVal').textContent = state.h;
+  const live = bleLive();
+  $$('#indoorCard .stepper').forEach((s) => s.classList.toggle('live', !!live));
+  $('#indoorCard .sub').innerHTML = live
+    ? `📡 <b>${esc(live.name)}</b> 실측값이에요<span class="live-badge">실측</span>`
+    : '집 온도계나 에어컨에 표시된 값을 넣어 주세요.';
   $('#indoorCard').hidden = !indoorPlace;
   $('#carCard').hidden = state.place !== 'car';
   $('#indoorResult').innerHTML = indoor.map(itemHtml).join('');
@@ -226,7 +233,7 @@ $('#camBtn').addEventListener('click', async () => {
     const res = await measure(video, { onProgress: (p) => (bar.firstElementChild.style.width = `${p * 100}%`) });
     bar.classList.remove('on'); bar.firstElementChild.style.width = '0';
     state.light.auto = res;
-    if (res.lux != null) { state.light.lux = res.lux; state.light.level = luxToLevel(res.lux); }
+    if (res.lux != null && state.light.source !== 'sensor') { state.light.lux = res.lux; state.light.level = luxToLevel(res.lux); state.light.source = 'camera'; }
     if (res.flicker === 'yes' && state.light.flicker === 'unknown') state.light.flicker = 'yes';
     const notes = [];
     notes.push(res.lux != null ? `밝기를 약 ${res.lux.toLocaleString()} lux로 추정했어요.` : '이 폰은 카메라 노출값을 주지 않아 밝기는 직접 골라 주세요.');
@@ -251,9 +258,11 @@ function renderLight() {
   $$('#levelChoices button').forEach((b) => b.classList.toggle('on', b.dataset.v === L.level));
   $$('#colorChoices button').forEach((b) => b.classList.toggle('on', b.dataset.v === L.color));
   $$('#flickerSeg button').forEach((b) => b.classList.toggle('on', b.dataset.v === L.flicker));
-  $('#luxLine').textContent = L.lux != null
-    ? `카메라 추정 약 ${L.lux.toLocaleString()} lux예요. 실제와 다르면 직접 바꿔 주세요.`
-    : '지금 공간의 밝기와 가장 가까운 것을 골라 주세요.';
+  $('#luxLine').textContent = L.lux == null
+    ? '지금 공간의 밝기와 가장 가까운 것을 골라 주세요.'
+    : L.source === 'sensor'
+      ? `조도 센서로 잰 ${L.lux.toLocaleString()} lux 기준으로 골랐어요.`
+      : `카메라 추정 약 ${L.lux.toLocaleString()} lux예요. 실제와 다르면 직접 바꿔 주세요.`;
 
   if (!L.level) { $('#lightResult').innerHTML = ''; return; }
   const r = judgeLight({ level: L.level, color: L.color || 'unknown', flicker: L.flicker, tod: t }, activeDog() || {});
@@ -568,6 +577,115 @@ $('#shareBtn').addEventListener('click', async () => {
   } catch (e) { if (e.name !== 'AbortError') toast('공유하지 못했어요'); }
 });
 
+/* ---------- 앱(네이티브) 전용: 조도 센서 · 블루투스 온습도계 ---------- */
+// 웹 버전에서는 아무것도 하지 않는다. 앱에서는 www/js/native.js(native/bridge.js 번들)를 불러온다.
+const isNative = !!window.Capacitor?.isNativePlatform?.();
+let nat = null;
+let luxOn = false;
+let bleTimer = null;
+let bleDrawAt = 0;
+state.ble = { devices: {}, selectedId: store.get('bleId', null), live: null, scanning: false };
+
+// 1분 안에 받은 값만 "실측"으로 본다
+function bleLive() {
+  const l = state.ble.live;
+  return l && Date.now() - l.at < 60 * 1000 ? l : null;
+}
+
+async function initNative() {
+  if (!isNative) return;
+  try { await import('./native.js'); nat = window.mmNative; } catch (e) { console.warn('native load failed', e); return; }
+  $$('.web-only').forEach((el) => (el.hidden = true));
+  $('#sensorBox').hidden = false;
+  if (await nat.light.available()) $('#luxBox').hidden = false;
+  if (state.ble.selectedId && !$('#tab-now').hidden) startBle(); // 전에 고른 온습도계가 있으면 자동 연결
+  setInterval(() => { if (state.ble.live) renderNow(); }, 15000); // 실측이 끊기면 배지를 내리기 위해
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { stopBle(); stopLux(); } else if (!$('#tab-now').hidden && state.ble.selectedId) startBle();
+  });
+}
+
+function onLux(lux) {
+  const v = Math.round(lux);
+  const lv = LIGHT_LEVELS.find((l) => l.id === luxToLevel(v));
+  $('#luxNow').textContent = v.toLocaleString();
+  $('#luxRef').textContent = `${lv.name} — ${lv.hint}`;
+  Object.assign(state.light, { lux: v, level: lv.id, source: 'sensor' });
+  renderLight();
+}
+async function stopLux() {
+  if (!luxOn) return;
+  luxOn = false;
+  $('#luxBtn').textContent = '재기 시작';
+  await nat?.light.stop();
+}
+$('#luxBtn').addEventListener('click', async () => {
+  if (luxOn) return stopLux();
+  try {
+    await nat.light.start(onLux);
+    luxOn = true;
+    $('#luxBtn').textContent = '멈추기';
+  } catch (e) { toast(e.message || '조도 센서를 켜지 못했어요'); }
+});
+
+async function startBle() {
+  if (!nat || state.ble.scanning) return;
+  state.ble.scanning = true;
+  $('#bleBtn').textContent = '멈추기';
+  $('#bleNote').textContent = '주변 온습도계를 찾고 있어요…';
+  try {
+    await nat.ble.start(onReading);
+    clearTimeout(bleTimer);
+    bleTimer = setTimeout(() => {
+      if (state.ble.scanning && !Object.keys(state.ble.devices).length) {
+        $('#bleNote').textContent = '찾지 못했어요. 온습도계가 5m 안에 있는지, 폰 블루투스가 켜져 있는지 확인해 주세요.';
+      }
+    }, 15000);
+  } catch (e) {
+    state.ble.scanning = false;
+    $('#bleBtn').textContent = '찾기';
+    $('#bleNote').textContent = e.message || '블루투스를 켜지 못했어요. "근처 기기" 권한을 허용해 주세요.';
+  }
+}
+async function stopBle() {
+  if (!state.ble.scanning) return;
+  state.ble.scanning = false;
+  clearTimeout(bleTimer);
+  $('#bleBtn').textContent = '찾기';
+  await nat?.ble.stop();
+}
+$('#bleBtn').addEventListener('click', () => (state.ble.scanning ? stopBle() : startBle()));
+
+function useReading(r) {
+  state.ble.live = r;
+  state.t = r.temp;
+  state.h = r.humidity;
+  renderNow();
+}
+function onReading(r) {
+  state.ble.devices[r.id] = r;
+  if (r.id === state.ble.selectedId) useReading(r);
+  if (Date.now() - bleDrawAt > 1000) { bleDrawAt = Date.now(); renderBleList(); }
+}
+function renderBleList() {
+  const list = Object.values(state.ble.devices).sort((a, b) => b.rssi - a.rssi);
+  $('#bleNote').textContent = list.length
+    ? (state.ble.selectedId ? '고른 온습도계 값이 실내 온습도에 자동으로 들어가요.' : '쓸 온습도계를 눌러 골라 주세요.')
+    : $('#bleNote').textContent;
+  $('#bleList').innerHTML = list.map((d) => `
+    <button type="button" class="ble-dev ${d.id === state.ble.selectedId ? 'on' : ''}" data-ble="${esc(d.id)}">
+      <div><b>${esc(d.name)}</b><small>${esc(d.model)} · 배터리 ${d.battery}% · 신호 ${d.rssi}</small></div>
+      <div class="val">${d.temp}℃ · ${d.humidity}%</div>
+    </button>`).join('');
+  $$('[data-ble]').forEach((b) => b.addEventListener('click', () => {
+    state.ble.selectedId = b.dataset.ble;
+    store.set('bleId', state.ble.selectedId);
+    useReading(state.ble.devices[state.ble.selectedId]);
+    renderBleList();
+    toast('이 온습도계 값을 쓸게요');
+  }));
+}
+
 /* ---------- 공통 ---------- */
 function renderHeader() {
   const d = activeDog();
@@ -579,6 +697,7 @@ fillForm(null);
 renderAll();
 go(state.dogs.length ? 'now' : 'dog');
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+if ('serviceWorker' in navigator && location.protocol === 'https:' && !isNative) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
+initNative();

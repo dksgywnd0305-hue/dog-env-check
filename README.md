@@ -78,6 +78,19 @@ npm test              # 판정 기준 테스트
 ```
 GitHub Pages(main 브랜치 루트)로 배포합니다.
 
+## 갤럭시(안드로이드) 앱
+웹 코드를 Capacitor로 감싼 앱입니다. 웹 버전에는 없는 실측 기능 두 가지가 더 있습니다.
+- **조도 센서 실측 lux**: [`AmbientLightPlugin.java`](android/app/src/main/java/com/dogenvcheck/app/AmbientLightPlugin.java)
+- **스위치봇 블루투스 온습도계 실측**: [`native/bridge.js`](native/bridge.js)가 연결을 맡고, [`js/switchbot.js`](js/switchbot.js)가 패킷을 해석합니다.
+
+```bash
+npm install
+npm run android   # www/ 만들기(웹 파일 복사 + native 번들) → android 프로젝트에 반영
+npm run apk       # 디버그 APK → android/app/build/outputs/apk/debug/app-debug.apk
+```
+- 빌드하려면 안드로이드 스튜디오(SDK, 내장 JDK)가 필요합니다.
+- `app.js`는 Capacitor 앱일 때만 `js/native.js`를 불러옵니다. 그래서 웹 버전은 영향을 받지 않습니다.
+
 ## 다음 단계
 - 와이파이 온습도계 연동(SwitchBot / Tuya 클라우드 API): 실내 값을 자동으로 받아옵니다.
 - 외출 중 실내 온도 위험 푸시 알림
